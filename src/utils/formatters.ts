@@ -7,7 +7,7 @@ export function formatINR(amount: number, showSign: boolean = false): string {
 
   // Format with Indian numbering system
   const formatted = new Intl.NumberFormat('en-IN', {
-    maximumFractionDigits: 0,
+    maximumFractionDigits: 2,
     minimumFractionDigits: 0,
   }).format(absAmount);
 

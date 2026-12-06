@@ -5,6 +5,7 @@ describe('Formatters & Utilities', () => {
   it('formats Indian Rupee correctly according to the Indian numbering system', () => {
     expect(formatINR(500)).toBe('₹500');
     expect(formatINR(123456)).toBe('₹1,23,456');
+    expect(formatINR(1234.5)).toBe('₹1,234.5');
     expect(formatINR(10000000)).toBe('₹1,00,00,000');
     expect(formatINR(-4500)).toBe('- ₹4,500');
     expect(formatINR(5000, true)).toBe('+ ₹5,000');

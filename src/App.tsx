@@ -1,475 +1,166 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import {
-  Home,
-  Clock,
-  Plus,
-  PieChart,
-  Settings as SettingsIcon,
-  RefreshCw,
-  CloudOff,
-} from 'lucide-react';
-import { HouseholdData, Transaction, SavingsGoal, HouseholdSettings } from './types';
-import {
-  fetchHouseholdData,
-  saveHouseholdData,
-  logoutUser,
-} from './services/api';
-import { LoginScreen } from './components/LoginScreen';
-import { DashboardView } from './components/DashboardView';
-import { TransactionHistory } from './components/TransactionHistory';
-import { AnalyticsView } from './components/AnalyticsView';
-import { SavingsGoalsView } from './components/SavingsGoalsView';
-import { SettingsView } from './components/SettingsView';
-import { TransactionModal } from './components/TransactionModal';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Activity, ArrowDownLeft, ArrowUpRight, CalendarDays, Check, Download, Heart, Home, LockKeyhole, LogOut, Plus, RefreshCw, Search, Settings, Shield, Trash2, Wallet, X } from 'lucide-react';
+import type { HouseholdData, Transaction, SavingsGoal, Budget } from './types';
+import { backupGist, checkConnection, clearGistId, createGist, disconnectGitHub, findExistingGist, getGistId, hasGitHubToken, readGist, restoreGist, setGistId, updateGist, validateGitHubToken, GistError } from './services/gistService';
+import { formatINR, generateUUID } from './utils/formatters';
+
+type Section = 'home' | 'history' | 'budgets' | 'analytics' | 'goals' | 'settings';
+const EXPENSES = ['Food & Dining','Groceries','Shopping','Transportation','Fuel','Rent','Electricity & Bills','Internet & Mobile','Entertainment','Healthcare','Travel','Gifts','Personal Care','Education','Home & Maintenance','EMI','Family/Home','Other'];
+const INCOMES = ['Salary','Freelance','Business','Bonus','Gift','Other'];
+const METHODS = ['Cash','UPI','Debit Card','Credit Card','Bank Transfer','Other'];
+const TODAY = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+const MONTH = () => TODAY().slice(0, 7);
+const DEFAULTS: HouseholdData = { app: 'OURS', version: 1, household: { name: 'Mohammed & Dharshini', members: [{ id: 'user_1', name: 'Mohammed' }, { id: 'user_2', name: 'Dharshini' }], currency: 'INR', timezone: 'Asia/Kolkata' }, transactions: [], budgets: [], savingsGoals: [], savingsContributions: [], settings: { monthlyBudget: 30000 }, updatedAt: new Date().toISOString() };
+
+function useAuthGate() {
+  const [authenticated, setAuthenticated] = useState(() => Boolean(localStorage.getItem('ours_remember') === 'yes' && Number(localStorage.getItem('ours_auth_expiry')) > Date.now() || Number(sessionStorage.getItem('ours_auth_expiry')) > Date.now()));
+  const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  useEffect(() => { if (!authenticated) return; const timer = window.setInterval(() => { const expiry = Number(localStorage.getItem('ours_auth_expiry') || sessionStorage.getItem('ours_auth_expiry')); if (!expiry || expiry <= Date.now()) { localStorage.removeItem('ours_remember'); localStorage.removeItem('ours_auth_expiry'); sessionStorage.removeItem('ours_auth_expiry'); sessionStorage.removeItem('ours_encryption_passphrase'); disconnectGitHub(); setAuthenticated(false); } }, 30000); return () => clearInterval(timer); }, [authenticated]);
+  const login = async (username: string, password: string, remember: boolean) => {
+    setBusy(true); setError('');
+    try {
+      const response = await fetch(`${import.meta.env.BASE_URL}auth.json`, { cache: 'no-store' });
+      if (!response.ok) throw new Error('Login configuration could not be loaded.');
+      const credentials = await response.json();
+      if (username.trim() !== credentials.username || password !== credentials.password || credentials.password === 'REPLACE_WITH_MY_NEW_PASSWORD') throw new Error('Incorrect username or password. Set your login password in public/auth.json first.');
+      const expiry = Date.now() + (remember ? 30 : 12 / 24) * 86400000;
+      if (remember) { localStorage.setItem('ours_remember', 'yes'); localStorage.setItem('ours_auth_expiry', String(expiry)); }
+      else { localStorage.removeItem('ours_remember'); localStorage.removeItem('ours_auth_expiry'); sessionStorage.setItem('ours_auth_expiry', String(expiry)); }
+      setAuthenticated(true);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Unable to log in.'); }
+    finally { setBusy(false); }
+  };
+  const logout = () => { localStorage.removeItem('ours_remember'); localStorage.removeItem('ours_auth_expiry'); sessionStorage.removeItem('ours_auth_expiry'); disconnectGitHub(); sessionStorage.removeItem('ours_encryption_passphrase'); setAuthenticated(false); };
+  return { authenticated, login, logout, busy, error };
+}
+
+function Login({ onLogin, busy, error }: { onLogin: (u: string, p: string, r: boolean) => void; busy: boolean; error: string }) {
+  const [username, setUsername] = useState('Salludharsha'); const [password, setPassword] = useState(''); const [show, setShow] = useState(false); const [remember, setRemember] = useState(true);
+  return <div className="gate"><div className="gate-brand"><div className="brand-heart"><Heart fill="currentColor" /></div><span className="wordmark">OURS</span><p>Every little expense, one shared journey.</p></div><form className="gate-card" onSubmit={e => { e.preventDefault(); onLogin(username, password, remember); }}><span className="eyebrow">YOUR SHARED SPACE</span><h1>Welcome home.</h1><p className="muted">Sign in to continue to Money & Moments.</p>{error && <div className="notice error">{error}</div>}<label>Username<input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" required /></label><label>Password<div className="password-row"><input type={show ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" required /><button className="icon-button" type="button" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button></div></label><label className="check-label"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} /> Remember this device for 30 days</label><button className="primary wide" disabled={busy}>{busy ? 'Checking…' : 'Enter our space'}<ArrowUpRight size={16} /></button><p className="fineprint"><Shield size={13} /> This is a client-side access gate. Credentials in auth.json are publicly inspectable.</p></form></div>;
+}
+
+function Connection({ onConnected, encryption, setEncryption }: { onConnected: () => void; encryption: string; setEncryption: (s: string) => void }) {
+  const [token, setToken] = useState(''); const [id, setId] = useState(getGistId() || ''); const [pass, setPass] = useState(encryption); const [username, setUsername] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState(''); const [step, setStep] = useState<'connect'|'unlock'>('connect'); const [gistFound, setGistFound] = useState(false); const [forceNew, setForceNew] = useState(false);
+  useEffect(() => { if (getGistId() && hasGitHubToken()) { setGistFound(true); setStep('unlock'); } }, []);
+  const connect = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true); setError('');
+    try {
+      const account = await validateGitHubToken(token); setUsername(account.login); setToken('');
+      if (forceNew) { clearGistId(); setId(''); setGistFound(false); }
+      else if (id.trim()) { setGistId(id); setGistFound(true); }
+      else { const found = await findExistingGist(); if (found) { setId(found.id); setGistId(found.id); setGistFound(true); } else setGistFound(false); }
+      setStep('unlock');
+    } catch (err) { setError(message(err)); } finally { setBusy(false); }
+  };
+  const unlock = async (e: React.FormEvent) => {
+    e.preventDefault(); setBusy(true); setError('');
+    try { const hadGist = Boolean(gistFound || getGistId()); if (!hadGist) { const created = await createGist(); setId(created.id); } setEncryption(pass); sessionStorage.setItem('ours_encryption_passphrase', pass); if (hadGist) await readGist(pass); else await updateGist(DEFAULTS, pass); onConnected(); }
+    catch (err) { setError(message(err)); } finally { setBusy(false); }
+  };
+  return <div className="gate"><div className="gate-brand"><div className="brand-heart"><Heart fill="currentColor" /></div><span className="wordmark">OURS</span><p>Private by passphrase. Shared by choice.</p></div><form className="gate-card" onSubmit={step === 'connect' ? connect : unlock}><span className="eyebrow">{step === 'connect' ? 'CONNECT YOUR STORAGE' : 'UNLOCK YOUR HOUSEHOLD'}</span><h1>{step === 'connect' ? 'Link GitHub Gist.' : 'One shared key.'}</h1><p className="muted">{step === 'connect' ? 'Connect GitHub to find your shared Gist or start fresh.' : 'Your financial data is encrypted before it leaves this device.'}</p>{error && <div className="notice error">{error}</div>}{step === 'connect' ? <><label>GitHub Personal Access Token<input type="password" value={token} onChange={e => setToken(e.target.value)} placeholder="github_pat_…" required /></label><label>Gist ID <span className="muted">(optional)</span><input value={id} onChange={e => setId(e.target.value)} placeholder="Leave blank to find an existing Gist" /></label><label className="check-label"><input type="checkbox" checked={forceNew} onChange={e => setForceNew(e.target.checked)}/> Create a new Gist instead of finding an existing one</label><div className="hint"><strong>Token setup</strong><br />Use a fine-grained token with Gists read and write access. The token stays in this tab's session storage. A Secret Gist is unlisted, not a private database.</div><button className="primary wide" disabled={busy}>{busy ? 'Connecting…' : 'Validate GitHub connection'}<ArrowUpRight size={16} /></button></> : <><div className="connection-chip"><span className="online-dot" /> Connected as <b>{username || 'GitHub user'}</b></div><label>Encryption passphrase<input type="password" value={pass} onChange={e => setPass(e.target.value)} minLength={10} required placeholder="At least 10 characters" /></label><div className="hint">Enter the exact passphrase used when this Gist was encrypted. It can’t be recovered if lost. A different passphrase requires a new Gist unless you can unlock and rotate the old key.</div><button className="primary wide" disabled={busy}>{busy ? 'Unlocking…' : (gistFound || Boolean(getGistId())) ? 'Unlock OURS' : 'Create encrypted OURS Gist'}<LockKeyhole size={16} /></button><button className="text-button" type="button" onClick={() => setStep('connect')}>Change GitHub connection or Gist</button></>}</form></div>;
+}
+
+function message(e: unknown) { return e instanceof Error ? e.message : 'Something went wrong. Please try again.'; }
+function mergeById<T extends { id: string }>(base: T[], local: T[], remote: T[], label: string): T[] {
+  const map = new Map<string, T>(); const b = new Map(base.map(x => [x.id, x])); const l = new Map(local.map(x => [x.id, x])); const r = new Map(remote.map(x => [x.id, x]));
+  const ids = new Set([...b.keys(), ...l.keys(), ...r.keys()]);
+  for (const id of ids) { const before = b.get(id); const mine = l.get(id); const theirs = r.get(id); const lc = JSON.stringify(before) !== JSON.stringify(mine); const rc = JSON.stringify(before) !== JSON.stringify(theirs);
+    if (lc && rc && JSON.stringify(mine) !== JSON.stringify(theirs)) throw new GistError(`Conflict: ${label} was changed on both devices. Refresh and apply your change again.`, 409);
+    const value = lc ? mine : theirs; if (value) map.set(id, value);
+  }
+  return [...map.values()];
+}
+function mergeData(base: HouseholdData, mine: HouseholdData, theirs: HouseholdData): HouseholdData {
+  const next = { ...theirs };
+  next.transactions = mergeById(base.transactions, mine.transactions, theirs.transactions, 'A transaction');
+  next.budgets = mergeById(base.budgets as Budget[], mine.budgets as Budget[], theirs.budgets as Budget[], 'A budget');
+  next.savingsGoals = mergeById(base.savingsGoals, mine.savingsGoals, theirs.savingsGoals, 'A savings goal');
+  next.savingsContributions = mergeById(base.savingsContributions || [], mine.savingsContributions || [], theirs.savingsContributions || [], 'A contribution');
+  if (JSON.stringify(base.settings) !== JSON.stringify(mine.settings) && JSON.stringify(base.settings) !== JSON.stringify(theirs.settings) && JSON.stringify(mine.settings) !== JSON.stringify(theirs.settings)) throw new GistError('Conflict: household settings changed on both devices. Refresh and retry.', 409);
+  if (JSON.stringify(base.settings) !== JSON.stringify(mine.settings)) next.settings = mine.settings;
+  return next;
+}
 
 export const App: React.FC = () => {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
-  const [activeTab, setActiveTab] = useState<'home' | 'history' | 'goals' | 'analytics' | 'settings'>('home');
-  const [data, setData] = useState<HouseholdData | null>(null);
-  const [revision, setRevision] = useState<string | undefined>(undefined);
-  const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
-  const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
-  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  // Modal states
-  const [isTxModalOpen, setIsTxModalOpen] = useState(false);
-  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
-
-  // Reference for holding current revision to avoid stale closure during sync
-  const revisionRef = useRef<string | undefined>(revision);
-  revisionRef.current = revision;
-
-  // Load data from Cloudflare Worker
-  const loadData = useCallback(async (showLoadingSpinner: boolean = true) => {
-    if (showLoadingSpinner) setSyncing(true);
-    setErrorMessage(null);
-
-    const res = await fetchHouseholdData();
-
-    if (showLoadingSpinner) setSyncing(false);
-    setLoading(false);
-
-    if (res.error === 'UNAUTHORIZED') {
-      setIsAuthenticated(false);
-      return;
-    }
-
-    if (res.error) {
-      setErrorMessage(res.error);
-      return;
-    }
-
-    if (res.data) {
-      setData(res.data);
-      setRevision(res.revision);
-      setIsAuthenticated(true);
-      setLastSyncTime(new Date().toISOString());
-    }
-  }, []);
-
-  // Initial load
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  // Synchronize when the app window regains focus (e.g. switching between phones)
-  useEffect(() => {
-    const handleFocus = () => {
-      if (isAuthenticated) {
-        loadData(false);
-      }
-    };
-    window.addEventListener('focus', handleFocus);
-    window.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && isAuthenticated) {
-        loadData(false);
-      }
-    });
-
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-    };
-  }, [isAuthenticated, loadData]);
-
-  // Periodic background synchronization every 60 seconds
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    const interval = setInterval(() => {
-      loadData(false);
-    }, 60000);
-    return () => clearInterval(interval);
-  }, [isAuthenticated, loadData]);
-
-  // Save data helper with optimistic concurrency control and automatic reconciliation
-  const persistData = async (updatedData: HouseholdData): Promise<boolean> => {
-    setSyncing(true);
-    setErrorMessage(null);
-    setConflictNotice(null);
-
-    const res = await saveHouseholdData(updatedData, revisionRef.current);
-    setSyncing(false);
-
-    if (res.error === 'UNAUTHORIZED') {
-      setIsAuthenticated(false);
-      return false;
-    }
-
-    if (res.isConflict) {
-      // Conflict resolution: Another user wrote to the gist in the meantime!
-      setConflictNotice(
-        'Concurrent update detected! Data was updated on another device. We merged and refreshed the newest data.'
-      );
-      if (res.latestData) {
-        // Safe reconciliation: Preserve the user's new/updated transactions that may be missing in latest
-        const mergedTransactions = [...res.latestData.transactions];
-        for (const localTx of updatedData.transactions) {
-          const exists = mergedTransactions.some((t) => t.id === localTx.id);
-          if (!exists) {
-            mergedTransactions.unshift(localTx);
-          }
-        }
-        const reconciled: HouseholdData = {
-          ...res.latestData,
-          transactions: mergedTransactions,
-          updatedAt: new Date().toISOString(),
-        };
-
-        // Try persisting reconciled data
-        setData(reconciled);
-        setRevision(res.latestRevision);
-        await saveHouseholdData(reconciled, res.latestRevision);
-        setLastSyncTime(new Date().toISOString());
-        return true;
-      }
-      return false;
-    }
-
-    if (res.error) {
-      setErrorMessage(res.error);
-      return false;
-    }
-
-    setData(updatedData);
-    if (res.revision) {
-      setRevision(res.revision);
-    }
-    setLastSyncTime(new Date().toISOString());
-    return true;
+  const auth = useAuthGate(); const [encryption, setEncryption] = useState(() => sessionStorage.getItem('ours_encryption_passphrase') || '');
+  const [connected, setConnected] = useState(false); const [snapshot, setSnapshot] = useState<HouseholdData | null>(null); const [base, setBase] = useState<HouseholdData | null>(null); const [revision, setRevision] = useState(''); const [syncTime, setSyncTime] = useState(''); const [busy, setBusy] = useState(false); const [notice, setNotice] = useState(''); const [error, setError] = useState(''); const [section, setSection] = useState<Section>('home'); const [modal, setModal] = useState(false); const [editing, setEditing] = useState<Transaction | null>(null); const [query, setQuery] = useState(''); const [month, setMonth] = useState(MONTH());
+  const lockApp = () => { auth.logout(); setConnected(false); setEncryption(''); setSnapshot(null); setBase(null); setRevision(''); };
+  const retryUnlock = () => { sessionStorage.removeItem('ours_encryption_passphrase'); setEncryption(''); setSnapshot(null); setBase(null); setConnected(false); setError(''); };
+  const chooseAnotherGist = () => { clearGistId(); retryUnlock(); };
+  const refresh = useCallback(async (quiet = false) => { if (!encryption) return; if (!quiet) setBusy(true); try { const result = await readGist(encryption); setSnapshot(result.data); setBase(result.data); setRevision(result.revision); setSyncTime(new Date().toLocaleTimeString()); setError(''); } catch (e) { setError(message(e)); } finally { setBusy(false); } }, [encryption]);
+  useEffect(() => { if (!auth.authenticated || !getGistId() || !encryption) return; let active = true; checkConnection().then(() => { if (active) setConnected(true); }).catch(() => { if (active) setConnected(false); }); return () => { active = false; }; }, [auth.authenticated, encryption]);
+  useEffect(() => { if (!auth.authenticated || !connected || !encryption) return; const editing = modal || ['budgets','goals','settings'].includes(section); if (!editing) void refresh(); const interval = window.setInterval(() => { if (!modal && !['budgets','goals','settings'].includes(section)) void refresh(true); }, 30000); const focus = () => { if (!modal && !['budgets','goals','settings'].includes(section) && document.visibilityState === 'visible') void refresh(true); }; window.addEventListener('focus', focus); document.addEventListener('visibilitychange', focus); return () => { clearInterval(interval); window.removeEventListener('focus', focus); document.removeEventListener('visibilitychange', focus); }; }, [auth.authenticated, connected, encryption, refresh, modal, section]);
+  const save = async (next: HouseholdData, success = 'Saved to your shared Gist.') => {
+    if (!snapshot || !base) return false; setBusy(true); setError(''); setNotice('');
+    try { let result; try { result = await updateGist(next, encryption, revision); } catch (e) { if (!(e instanceof GistError) || e.status !== 409) throw e; const latest = await readGist(encryption); const merged = mergeData(base, next, latest.data); result = await updateGist(merged, encryption, latest.revision); next = result.data; }
+      setSnapshot(result.data); setBase(result.data); setRevision(result.revision); setSyncTime(new Date().toLocaleTimeString()); setNotice(success); return true;
+    } catch (e) { setError(message(e)); return false; } finally { setBusy(false); }
   };
-
-  // Transaction operations
-  const handleSaveTransaction = async (tx: Transaction) => {
-    if (!data) return;
-
-    const existingIndex = data.transactions.findIndex((t) => t.id === tx.id);
-    let updatedList: Transaction[];
-
-    if (existingIndex >= 0) {
-      updatedList = [...data.transactions];
-      updatedList[existingIndex] = tx;
-    } else {
-      updatedList = [tx, ...data.transactions];
-    }
-
-    const updatedData: HouseholdData = {
-      ...data,
-      transactions: updatedList,
-    };
-
-    await persistData(updatedData);
-    setEditingTransaction(null);
+  const rotatePassphrase = async (nextPassphrase: string) => {
+    if (!snapshot) return false;
+    setBusy(true); setError(''); setNotice('');
+    try { const result = await updateGist(snapshot, nextPassphrase, revision); setEncryption(nextPassphrase); sessionStorage.setItem('ours_encryption_passphrase', nextPassphrase); setSnapshot(result.data); setBase(result.data); setRevision(result.revision); setSyncTime(new Date().toLocaleTimeString()); setNotice('Encryption passphrase changed. Update the other device to use the new key.'); return true; }
+    catch (e) { setError(message(e)); return false; } finally { setBusy(false); }
   };
-
-  const handleDeleteTransaction = async (id: string) => {
-    if (!data) return;
-
-    const updatedData: HouseholdData = {
-      ...data,
-      transactions: data.transactions.filter((t) => t.id !== id),
-    };
-
-    await persistData(updatedData);
-  };
-
-  const handleUpdateGoals = async (goals: SavingsGoal[]) => {
-    if (!data) return;
-    const updatedData: HouseholdData = {
-      ...data,
-      savingsGoals: goals,
-    };
-    await persistData(updatedData);
-  };
-
-  const handleUpdateSettings = async (settings: HouseholdSettings) => {
-    if (!data) return;
-    const updatedData: HouseholdData = {
-      ...data,
-      settings,
-    };
-    await persistData(updatedData);
-  };
-
-  const handleLogout = async () => {
-    await logoutUser();
-    setIsAuthenticated(false);
-    setData(null);
-    setRevision(undefined);
-  };
-
-  // If initial auth check is ongoing
-  if (loading && isAuthenticated === null) {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          minHeight: '100vh',
-          backgroundColor: 'var(--bg-main)',
-          gap: '12px',
-        }}
-      >
-        <div className="sync-dot syncing" style={{ width: '14px', height: '14px' }} />
-        <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>Loading OURS space...</span>
-      </div>
-    );
-  }
-
-  // Not authenticated -> show login screen
-  if (!isAuthenticated) {
-    return (
-      <LoginScreen
-        onLoginSuccess={() => {
-          setIsAuthenticated(true);
-          loadData();
-        }}
-      />
-    );
-  }
-
-  // Fallback if data is null but authenticated
-  if (!data) {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          minHeight: '100vh',
-          backgroundColor: 'var(--bg-main)',
-          padding: '24px',
-          textAlign: 'center',
-        }}
-      >
-        <CloudOff size={36} color="var(--negative)" style={{ marginBottom: '16px' }} />
-        <h2 style={{ fontSize: '18px', fontWeight: 600, marginBottom: '8px' }}>
-          Unable to connect to data store
-        </h2>
-        <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '20px' }}>
-          {errorMessage || 'Make sure your Cloudflare Worker and GitHub Gist credentials are setup.'}
-        </p>
-        <button onClick={() => loadData()} className="btn-primary">
-          <RefreshCw size={16} /> Try Again
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="app-container">
-      {/* Top Bar with Live Sync Status */}
-      <header
-        style={{
-          padding: '16px 20px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          borderBottom: '1px solid var(--border-color)',
-          backgroundColor: 'var(--bg-card)',
-          position: 'sticky',
-          top: 0,
-          zIndex: 50,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span style={{ fontSize: '18px', fontWeight: 800, letterSpacing: '1px', color: 'var(--text-main)' }}>
-            OURS
-          </span>
-          <span
-            className="badge badge-secondary"
-            style={{ fontSize: '10px', padding: '2px 8px', letterSpacing: '0.5px' }}
-          >
-            M & D
-          </span>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <button
-            onClick={() => loadData(true)}
-            className="sync-badge"
-            disabled={syncing}
-            title="Click to sync"
-          >
-            <div
-              className={`sync-dot ${
-                syncing ? 'syncing' : errorMessage ? 'error' : ''
-              }`}
-            />
-            <span>{syncing ? 'Syncing...' : 'Live'}</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Conflict or Error Notification */}
-      {conflictNotice && (
-        <div
-          style={{
-            padding: '12px 20px',
-            backgroundColor: 'var(--secondary-light)',
-            color: 'var(--text-main)',
-            fontSize: '12px',
-            borderBottom: '1px solid var(--border-color)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <span>{conflictNotice}</span>
-          <button
-            onClick={() => setConflictNotice(null)}
-            style={{ fontWeight: 600, color: 'var(--primary)', marginLeft: '10px' }}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {errorMessage && (
-        <div
-          style={{
-            padding: '12px 20px',
-            backgroundColor: 'var(--negative-light)',
-            color: 'var(--negative)',
-            fontSize: '12px',
-            borderBottom: '1px solid var(--border-color)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <span>{errorMessage}</span>
-          <button
-            onClick={() => setErrorMessage(null)}
-            style={{ fontWeight: 600, color: 'var(--negative)', marginLeft: '10px' }}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Main Content View Switcher */}
-      <main className="main-content">
-        {activeTab === 'home' && (
-          <DashboardView
-            data={data}
-            onNavigateTab={setActiveTab}
-            onEditTransaction={(tx) => {
-              setEditingTransaction(tx);
-              setIsTxModalOpen(true);
-            }}
-          />
-        )}
-
-        {activeTab === 'history' && (
-          <TransactionHistory
-            data={data}
-            onEditTransaction={(tx) => {
-              setEditingTransaction(tx);
-              setIsTxModalOpen(true);
-            }}
-            onDeleteTransaction={handleDeleteTransaction}
-          />
-        )}
-
-        {activeTab === 'goals' && (
-          <SavingsGoalsView data={data} onUpdateGoals={handleUpdateGoals} />
-        )}
-
-        {activeTab === 'analytics' && <AnalyticsView data={data} />}
-
-        {activeTab === 'settings' && (
-          <SettingsView
-            data={data}
-            onUpdateSettings={handleUpdateSettings}
-            onLogout={handleLogout}
-            onManualSync={() => loadData(true)}
-            lastSyncTime={lastSyncTime}
-            syncing={syncing}
-          />
-        )}
-      </main>
-
-      {/* Bottom Navigation Bar */}
-      <nav className="bottom-nav">
-        <button
-          onClick={() => setActiveTab('home')}
-          className={`nav-item ${activeTab === 'home' ? 'active' : ''}`}
-        >
-          <Home size={20} />
-          <span>Home</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('history')}
-          className={`nav-item ${activeTab === 'history' ? 'active' : ''}`}
-        >
-          <Clock size={20} />
-          <span>History</span>
-        </button>
-
-        {/* Center Add Button */}
-        <button
-          onClick={() => {
-            setEditingTransaction(null);
-            setIsTxModalOpen(true);
-          }}
-          className="nav-add-btn"
-          aria-label="Add Transaction"
-        >
-          <Plus size={24} />
-        </button>
-
-        <button
-          onClick={() => setActiveTab('analytics')}
-          className={`nav-item ${activeTab === 'analytics' ? 'active' : ''}`}
-        >
-          <PieChart size={20} />
-          <span>Analytics</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('settings')}
-          className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
-        >
-          <SettingsIcon size={20} />
-          <span>Settings</span>
-        </button>
-      </nav>
-
-      {/* Transaction Modal (Add / Edit) */}
-      <TransactionModal
-        isOpen={isTxModalOpen}
-        onClose={() => {
-          setIsTxModalOpen(false);
-          setEditingTransaction(null);
-        }}
-        onSave={handleSaveTransaction}
-        initialTransaction={editingTransaction}
-      />
-    </div>
-  );
+  const current = snapshot || DEFAULTS;
+  const monthTx = current.transactions.filter(t => t.date.startsWith(month));
+  const totals = useMemo(() => { const expenses = monthTx.filter(t => t.type === 'expense'); const income = monthTx.filter(t => t.type === 'income'); return { expenses: sum(expenses), income: sum(income), mohammed: sum(expenses.filter(t => t.expenseType === 'Mohammed Personal')), dharshini: sum(expenses.filter(t => t.expenseType === 'Dharshini Personal')), shared: sum(expenses.filter(t => t.expenseType === 'Shared Expense')) }; }, [monthTx]);
+  if (!auth.authenticated) return <Login onLogin={auth.login} busy={auth.busy} error={auth.error} />;
+  if (!connected) return <Connection encryption={encryption} setEncryption={setEncryption} onConnected={() => setConnected(true)} />;
+  if (!snapshot && busy) return <div className="gate"><div className="connection-chip"><RefreshCw size={16} className="spin"/> Unlocking encrypted household data…</div></div>;
+  if (!snapshot) return <div className="gate"><div className="gate-brand"><div className="brand-heart"><Heart fill="currentColor" /></div><span className="wordmark">OURS</span><p>Every little expense, one shared journey.</p></div><div className="gate-card"><span className="eyebrow">HOUSEHOLD DATA LOCKED</span><h1>We couldn’t unlock this Gist.</h1><p className="muted">{error || 'The saved data is not available yet.'} The encryption passphrase must match the one used when this Gist was first encrypted.</p><button className="primary wide" onClick={retryUnlock}>Enter passphrase again <LockKeyhole size={16}/></button><button className="secondary wide" onClick={chooseAnotherGist}>Connect a different Gist</button><p className="fineprint">A new Gist starts empty. The old Gist remains untouched.</p></div></div>;
+  const updateTx = async (tx: Transaction) => { if (!snapshot) return; const list = snapshot.transactions.some(x => x.id === tx.id) ? snapshot.transactions.map(x => x.id === tx.id ? tx : x) : [tx, ...snapshot.transactions]; const ok = await save({ ...snapshot, transactions: list }); if (ok) setModal(false); };
+  const deleteTx = async (tx: Transaction) => { if (!snapshot || !confirm(`Delete “${tx.title}”? This removes only this transaction.`)) return; await save({ ...snapshot, transactions: snapshot.transactions.filter(x => x.id !== tx.id) }, 'Transaction deleted.'); };
+  const nav: { id: Section; label: string; icon: React.ReactNode }[] = [{ id: 'home', label: 'Home', icon: <Home /> }, { id: 'history', label: 'History', icon: <CalendarDays /> }, { id: 'budgets', label: 'Budgets', icon: <Wallet /> }, { id: 'analytics', label: 'Insights', icon: <Activity /> }, { id: 'goals', label: 'Goals', icon: <Heart /> }, { id: 'settings', label: 'Settings', icon: <Settings /> }];
+  return <div className="shell"><aside className="sidebar"><a className="logo" href="#home"><div className="logo-mark"><Heart size={18} fill="currentColor" /></div><span>OURS<small>MONEY & MOMENTS</small></span></a><div className="side-label">YOUR HOUSEHOLD</div><div className="couple-card"><div className="avatar-pair"><span>M</span><span>D</span></div><div><b>Mohammed & Dharshini</b><small>Shared home</small></div></div><div className="side-label">SPACE</div><nav>{nav.map(n => <button key={n.id} className={`side-link ${section === n.id ? 'selected' : ''}`} onClick={() => setSection(n.id)}>{n.icon}<span>{n.label}</span>{n.id === 'goals' && <span className="nav-count">{current.savingsGoals.length}</span>}</button>)}</nav><div className="sidebar-bottom"><div className="sync-caption"><span className="online-dot" />{busy ? 'Syncing…' : `Synced ${syncTime || 'just now'}`}</div><button className="side-link" onClick={lockApp}><LogOut /><span>Lock OURS</span></button></div></aside>
+    <main className="main"><header className="topbar"><div className="mobile-brand"><Heart size={19} fill="currentColor" /> OURS</div><div className="top-right"><span className="sync-label"><span className="online-dot" /> {busy ? 'Syncing' : 'All changes synced'}</span><button className="icon-button" title="Refresh from Gist" onClick={() => void refresh()} disabled={busy || modal}><RefreshCw size={17} className={busy ? 'spin' : ''} /></button><button className="avatar small">M</button><button className="avatar small peach">D</button></div></header>
+    {(error || notice) && <div className={`toast ${error ? 'toast-error' : ''}`}><span>{error || notice}</span>{error && <button onClick={() => void refresh()}>Retry</button>}<button aria-label="Dismiss" onClick={() => { setError(''); setNotice(''); }}><X size={15} /></button></div>}
+    <section className="content">{section === 'home' && <><div className="page-heading"><div><span className="eyebrow">{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).toUpperCase()}</span><h1>Hello, Mohammed & Dharshini <span className="heart-emoji">♥</span></h1><p>A little clarity for your shared journey.</p></div><div className="heading-actions"><input className="month-input" type="month" value={month} onChange={e => setMonth(e.target.value)} /><button className="primary" onClick={() => { setEditing(null); setModal(true); }}><Plus size={17} /> Add transaction</button></div></div><Dashboard data={current} month={month} totals={totals} onEdit={tx => { setEditing(tx); setModal(true); }} onHistory={() => setSection('history')} /><div className="goal-shortcut card"><div><span className="eyebrow">SOMETHING TO LOOK FORWARD TO</span><b>{current.savingsGoals.length ? `${current.savingsGoals.length} shared savings ${current.savingsGoals.length === 1 ? 'goal' : 'goals'}` : 'Make a little dream a shared goal'}</b></div><button className="text-button" onClick={() => setSection('goals')}>Savings goals <ArrowUpRight size={15}/></button></div></>}
+      {section === 'history' && <><PageTitle eyebrow="YOUR MONEY, IN ONE PLACE" title="Transaction history" subtitle="Search, filter and manage every shared transaction." /><div className="filters"><label className="searchbox"><Search size={16} /><input placeholder="Search transactions" value={query} onChange={e => setQuery(e.target.value)} /></label><input className="month-input" type="month" value={month} onChange={e => setMonth(e.target.value)} /></div><History data={current} query={query} month={month} onEdit={tx => { setEditing(tx); setModal(true); }} onDelete={deleteTx} />{!current.transactions.length && <Empty title="No transactions yet" detail="Add your first expense or income to start your shared story." />}</>}
+      {section === 'budgets' && <BudgetPage data={current} month={month} onSave={next => save(next, 'Budget updated.')} />}
+      {section === 'analytics' && <Analytics data={current} />}
+      {section === 'goals' && <Goals data={current} onSave={next => save(next, 'Savings goal updated.')} />}
+      {section === 'settings' && <SettingsPage data={current} busy={busy} onRefresh={() => void refresh()} onLogout={lockApp} onSave={next => save(next, 'Household settings saved.')} onRotate={rotatePassphrase} />}
+    </section><nav className="mobile-nav">{nav.filter(n => ['home','history'].includes(n.id)).map(n => <button key={n.id} className={section===n.id?'active':''} onClick={() => setSection(n.id)}>{n.icon}<span>{n.label}</span></button>)}<button className="mobile-add" onClick={() => { setEditing(null); setModal(true); }}><Plus /></button>{nav.filter(n => ['analytics','settings'].includes(n.id)).map(n => <button key={n.id} className={section===n.id?'active':''} onClick={() => setSection(n.id)}>{n.icon}<span>{n.label}</span></button>)}</nav>
+    {modal && <TransactionModal initial={editing} onClose={() => setModal(false)} onSave={updateTx} busy={busy} />}</main></div>;
 };
+
+function sum(items: Transaction[]) { return items.reduce((n, t) => n + t.amount, 0); }
+function byDate(a: Transaction, b: Transaction) { return b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt); }
+function PageTitle({ eyebrow, title, subtitle }: { eyebrow: string; title: string; subtitle: string }) { return <div className="page-title"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{subtitle}</p></div>; }
+function Empty({ title, detail }: { title: string; detail: string }) { return <div className="empty"><div className="empty-icon"><Wallet /></div><h3>{title}</h3><p>{detail}</p></div>; }
+function Dashboard({ data, month, totals, onEdit, onHistory }: { data: HouseholdData; month: string; totals: { expenses:number; income:number; mohammed:number; dharshini:number; shared:number }; onEdit: (tx:Transaction)=>void; onHistory:()=>void }) {
+  const budget = data.settings.monthlyBudget || 0; const pct = budget ? totals.expenses / budget * 100 : 0; const weekly = Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - 6 + i); const date = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); return { label: d.toLocaleDateString('en', { weekday:'short' }), value: sum(data.transactions.filter(t => t.type === 'expense' && t.date === date)) }; }); const max = Math.max(...weekly.map(d => d.value), 1); const cats = Object.entries(data.transactions.filter(t => t.type === 'expense' && t.date.startsWith(month)).reduce<Record<string,number>>((acc,t) => { acc[t.category]=(acc[t.category]||0)+t.amount; return acc; },{})).sort((a,b)=>b[1]-a[1]).slice(0,5);
+  return <><div className="overview-grid"><div className="overview card"><div className="overview-top"><div><span className="eyebrow">OUR MONTHLY OVERVIEW</span><div className="budget-total">{formatINR(totals.expenses)}<small> spent of {formatINR(budget)}</small></div></div><div className={`budget-ring ${pct>=100?'over':''}`} style={{ '--pct':`${Math.min(pct,100)}%` } as React.CSSProperties}><span>{pct.toFixed(0)}<small>%</small></span></div></div><div className="progress-track"><i style={{ width:`${Math.min(pct,100)}%` }} /></div><div className="overview-stats"><div><span>Total income</span><b className="positive">{formatINR(totals.income)}</b></div><div><span>Remaining balance</span><b>{formatINR(totals.income-totals.expenses)}</b></div><div><span>Budget left</span><b>{formatINR(budget-totals.expenses)}</b></div></div>{pct>=80 && <div className={`budget-alert ${pct>=100?'danger':''}`}>{pct>=100?'You have exceeded this month’s budget.':'You have used over 80% of this month’s budget.'}</div>}</div><div className="income-card card"><div className="income-icon"><ArrowDownLeft /></div><span className="eyebrow">INCOME THIS MONTH</span><strong>{formatINR(totals.income)}</strong><p>Across the household</p><button className="text-button" onClick={onHistory}>See activity <ArrowUpRight size={14}/></button></div></div>
+  <div className="spend-grid"><SpendCard title="Mohammed's spending" sub="Personal" amount={totals.mohammed} avatar="M" /><SpendCard title="Dharshini's spending" sub="Personal" amount={totals.dharshini} avatar="D" peach /><SpendCard title="Our shared spending" sub="Together" amount={totals.shared} avatar="♥" /></div>
+  <div className="chart-grid"><div className="card chart-card"><div className="card-heading"><div><span className="eyebrow">LAST 7 DAYS</span><h3>A little day by day</h3></div><span className="chart-legend"><i/> Spending</span></div><div className="bars">{weekly.map((d,i)=><div className="bar-col" key={i}><span className="bar-value">{d.value ? formatINR(d.value) : ''}</span><div className="bar-area"><i style={{height:`${Math.max(4,d.value/max*100)}%`}}/></div><span>{d.label}</span></div>)}</div></div><div className="card chart-card"><div className="card-heading"><div><span className="eyebrow">WHERE IT GOES</span><h3>Top categories</h3></div></div>{cats.length ? <div className="category-bars">{cats.map(([name,value],i)=><div key={name}><div><span><i className={`dot dot-${i}`} />{name}</span><b>{formatINR(value)}</b></div><div className="progress-track"><i style={{width:`${value/cats[0][1]*100}%`}} /></div></div>)}</div> : <div className="chart-empty">Your category insights will appear here.</div>}</div></div>
+  <div className="section-heading"><div><span className="eyebrow">YOUR HOUSEHOLD</span><h2>Recent transactions</h2></div><button className="text-button" onClick={onHistory}>View all <ArrowUpRight size={15}/></button></div><TransactionList transactions={[...data.transactions].sort(byDate).slice(0,5)} onEdit={onEdit} onDelete={()=>{}} compact /></>;
+}
+function SpendCard({title,sub,amount,avatar,peach=false}:{title:string;sub:string;amount:number;avatar:string;peach?:boolean}) { return <div className="spend-card card"><div className={`avatar ${peach?'peach':''}`}>{avatar}</div><span className="spend-sub">{sub}</span><b>{title}</b><strong>{formatINR(amount)}</strong></div>; }
+
+function TransactionList({ transactions, onEdit, onDelete, compact=false }: { transactions:Transaction[]; onEdit:(tx:Transaction)=>void; onDelete:(tx:Transaction)=>void; compact?:boolean }) { if (!transactions.length) return <Empty title="No expenses yet" detail="Start tracking your money together. Your first transaction is just a tap away." />; const groups = new Map<string, Transaction[]>(); transactions.forEach(t => groups.set(t.date, [...(groups.get(t.date) || []), t])); return <div className="transaction-list">{[...groups.entries()].map(([date, items])=><React.Fragment key={date}><div className="date-group-label">{new Date(`${date}T12:00:00`).toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</div>{items.map(t=><div className="transaction-row" key={t.id}><div className={`category-icon ${t.type==='income'?'income':''}`}>{t.type==='income'?<ArrowDownLeft size={17}/>:<ArrowUpRight size={17}/>}</div><div className="tx-main"><b>{t.title}</b><span>{t.category} · {t.expenseType || `${t.type==='income'?'Received by':'Paid by'} ${t.paidBy==='user_1'?'Mohammed':'Dharshini'}`}</span></div><strong className={t.type==='income'?'positive':'amount'}>{t.type==='income'?'+':'−'}{formatINR(t.amount)}</strong><div className="tx-actions"><button title="Edit" onClick={()=>onEdit(t)}><Settings size={15}/></button>{!compact&&<button title="Delete" onClick={()=>onDelete(t)}><Trash2 size={15}/></button>}</div></div>)}</React.Fragment>)}</div>; }
+
+function History({data,query,month,onEdit,onDelete}:{data:HouseholdData;query:string;month:string;onEdit:(t:Transaction)=>void;onDelete:(t:Transaction)=>void}) { const [type,setType]=useState('all'); const [member,setMember]=useState('all'); const [category,setCategory]=useState('all'); const list=data.transactions.filter(t=>(!month||t.date.startsWith(month))&&t.title.toLowerCase().includes(query.toLowerCase())&&(type==='all'||t.type===type)&&(member==='all'||t.paidBy===member)&&(category==='all'||t.category===category)).sort(byDate); return <><div className="filters secondary-filters"><select value={type} onChange={e=>setType(e.target.value)}><option value="all">All transactions</option><option value="expense">Expenses</option><option value="income">Income</option></select><select value={member} onChange={e=>setMember(e.target.value)}><option value="all">Everyone</option><option value="user_1">Mohammed</option><option value="user_2">Dharshini</option></select><select value={category} onChange={e=>setCategory(e.target.value)}><option value="all">All categories</option>{[...EXPENSES,...INCOMES].map(c=><option key={c}>{c}</option>)}</select></div>{list.length ? <TransactionList transactions={list} onEdit={onEdit} onDelete={onDelete}/> : <Empty title="Nothing found" detail="Try a different search or month."/>}</>; }
+
+function TransactionModal({ initial, onClose, onSave, busy }: { initial:Transaction|null; onClose:()=>void; onSave:(t:Transaction)=>void; busy:boolean }) { const [type,setType]=useState(initial?.type||'expense'); const [title,setTitle]=useState(initial?.title||''); const [amount,setAmount]=useState(initial?String(initial.amount):''); const [category,setCategory]=useState(initial?.category||EXPENSES[0]); const [date,setDate]=useState(initial?.date||TODAY()); const [paidBy,setPaidBy]=useState(initial?.paidBy||'user_1'); const [expenseType,setExpenseType]=useState(initial?.expenseType||'Shared Expense'); const [method,setMethod]=useState(initial?.paymentMethod||'UPI'); const [notes,setNotes]=useState(initial?.notes||''); const [error,setError]=useState(''); const categories=type==='expense'?EXPENSES:INCOMES;
+  return <div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><form className="modal" onSubmit={e=>{e.preventDefault();const n=Number(amount);if(!title.trim()||!date||!Number.isFinite(n)||n<=0){setError('Enter a title, date and positive amount.');return;}onSave({id:initial?.id||generateUUID(),type,title:title.trim(),amount:Math.round(n*100)/100,category:category as Transaction['category'],date,paidBy,expenseType:type==='expense'?expenseType:undefined,paymentMethod:method,notes:notes.trim()||undefined,createdAt:initial?.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString()});}}><div className="modal-head"><div><span className="eyebrow">{initial?'UPDATE YOUR RECORD':'ADD TO YOUR STORY'}</span><h2>{initial?'Edit transaction':'New transaction'}</h2></div><button type="button" className="icon-button" onClick={onClose}><X/></button></div><div className="segmented"><button type="button" className={type==='expense'?'current':''} onClick={()=>{setType('expense');setCategory(EXPENSES[0]);}}>Expense</button><button type="button" className={type==='income'?'current':''} onClick={()=>{setType('income');setCategory(INCOMES[0]);}}>Income</button></div>{error&&<div className="notice error">{error}</div>}<label>Amount<input type="number" inputMode="decimal" min="0.01" step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="₹ 0.00" autoFocus required /></label><label>Title<input value={title} onChange={e=>setTitle(e.target.value)} placeholder={type==='expense'?'e.g. Dinner together':'e.g. Monthly salary'} required /></label><div className="form-row"><label>Category<select value={category} onChange={e=>setCategory(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select></label><label>Date<input type="date" value={date} onChange={e=>setDate(e.target.value)} required /></label></div><div className="form-row"><label>{type==='expense'?'Paid by':'Received by'}<select value={paidBy} onChange={e=>setPaidBy(e.target.value as any)}><option value="user_1">Mohammed</option><option value="user_2">Dharshini</option></select></label>{type==='expense'?<label>Payment method<select value={method} onChange={e=>setMethod(e.target.value as any)}>{METHODS.map(m=><option key={m}>{m}</option>)}</select></label>:<label>Notes<input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Optional" /></label>}</div>{type==='expense'&&<><label>Expense type<select value={expenseType} onChange={e=>setExpenseType(e.target.value as any)}><option>Mohammed Personal</option><option>Dharshini Personal</option><option>Shared Expense</option></select></label><label>Description <span className="muted">(optional)</span><textarea rows={2} value={notes} onChange={e=>setNotes(e.target.value)} /></label></>}<div className="modal-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>{busy?'Saving…':initial?'Save changes':type==='income'?'Save income':'Save expense'}<Check size={16}/></button></div><p className="fineprint">Saved only after GitHub confirms the encrypted update.</p></form></div>;
+}
+
+function BudgetPage({data,month,onSave}:{data:HouseholdData;month:string;onSave:(d:HouseholdData)=>Promise<boolean>}) { const [total,setTotal]=useState(String(data.settings.monthlyBudget||0)); useEffect(()=>setTotal(String(data.settings.monthlyBudget||0)),[data.settings.monthlyBudget]); const [category,setCategory]=useState(''); const [member,setMember]=useState('all'); const [limit,setLimit]=useState(''); const [error,setError]=useState(''); const spent=(cat?:string,memberId?:string)=>sum(data.transactions.filter(t=>t.type==='expense'&&t.date.startsWith(month)&&(!cat||t.category===cat)&&(!memberId||t.paidBy===memberId))); const saveTotal=async(e:React.FormEvent)=>{e.preventDefault();const n=Number(total);if(!Number.isFinite(n)||n<0){setError('Enter a valid budget.');return;}await onSave({...data,settings:{...data.settings,monthlyBudget:n}});}; const add=async(e:React.FormEvent)=>{e.preventDefault();const n=Number(limit);if(n<=0||member==='all'&&!category){setError('Choose a category or a partner and enter a positive limit.');return;}const match=(b:Budget)=>member==='all'?b.category===category&&!b.memberId:b.memberId===member;const label=member==='all'?category:member==='user_1'?'Mohammed personal':'Dharshini personal';const replacement:Budget={id:generateUUID(),name:label,category:member==='all'?category as any:undefined,memberId:member==='all'?undefined:member as any,monthlyLimit:n};if(await onSave({...data,budgets:[...data.budgets.filter(b=>!match(b)),replacement]})){setLimit('');setCategory('');}}; return <><PageTitle eyebrow="A PLAN THAT FEELS LIKE YOU" title="Monthly budgets" subtitle="Set thoughtful limits and see where you are this month."/>{error&&<div className="notice error">{error}</div>}<div className="card budget-editor"><form onSubmit={saveTotal}><span className="eyebrow">HOUSEHOLD LIMIT · {month}</span><div className="budget-edit-row"><input type="number" min="0" step="100" value={total} onChange={e=>setTotal(e.target.value)}/><button className="primary">Save budget</button></div></form><div className="budget-progress"><div><span>Household spending</span><b>{formatINR(spent())} / {formatINR(Number(total)||0)}</b></div><Progress value={spent()} max={Number(total)||1}/><small>{(Number(total)||0)-spent()>=0?`${formatINR((Number(total)||0)-spent())} remaining`:`${formatINR(spent()-(Number(total)||0))} over budget`}</small></div></div><div className="section-heading"><div><span className="eyebrow">PERSONAL & CATEGORY LIMITS</span><h2>Give each part room</h2></div></div><form className="card inline-form" onSubmit={add}><select value={member} onChange={e=>setMember(e.target.value)}><option value="all">Category limit</option><option value="user_1">Mohammed limit</option><option value="user_2">Dharshini limit</option></select>{member==='all'&&<select value={category} onChange={e=>setCategory(e.target.value)}><option value="">Choose category</option>{EXPENSES.map(c=><option key={c}>{c}</option>)}</select>}<input type="number" min="1" value={limit} onChange={e=>setLimit(e.target.value)} placeholder="Monthly limit (₹)"/><button className="primary"><Plus size={16}/> Add</button></form><div className="budget-list">{data.budgets.map(b=><BudgetItem key={b.id} budget={b} spent={spent(b.category,b.memberId==='shared'?undefined:b.memberId)} onDelete={async()=>onSave({...data,budgets:data.budgets.filter(x=>x.id!==b.id)})} onEdit={async n=>onSave({...data,budgets:data.budgets.map(x=>x.id===b.id?{...x,monthlyLimit:n}:x)})}/>)}</div></>; }
+function Progress({value,max}:{value:number;max:number}) { const pct=max?value/max*100:0; return <div className="progress-track"><i className={pct>=100?'bar-over':''} style={{width:`${Math.min(100,pct)}%`}}/></div>; }
+function BudgetItem({budget,spent,onDelete,onEdit}:{budget:Budget;spent:number;onDelete:()=>void;onEdit:(n:number)=>void}) { return <div className="budget-line card"><div><b>{budget.name}</b><span>{formatINR(spent)} spent of {formatINR(budget.monthlyLimit)}</span></div><Progress value={spent} max={budget.monthlyLimit}/><span className={`budget-pct ${spent/budget.monthlyLimit>=.8?'warning':''}`}>{(spent/budget.monthlyLimit*100).toFixed(0)}%</span><button className="icon-button" onClick={()=>{const n=Number(prompt('Update the monthly limit',String(budget.monthlyLimit)));if(Number.isFinite(n)&&n>0)onEdit(n);}} title="Edit budget"><Settings size={15}/></button><button className="icon-button" onClick={onDelete} title="Remove budget"><Trash2 size={16}/></button></div>; }
+
+function Analytics({data}:{data:HouseholdData}) { const [range,setRange]=useState('3'); const today=MONTH(); const count=range==='year'?Number(today.slice(5,7)):Number(range); const months=Array.from({length:count},(_,i)=>{const d=new Date(`${today}-01T12:00:00`);d.setMonth(d.getMonth()-i);return d.toLocaleDateString('en-CA',{timeZone:'Asia/Kolkata'}).slice(0,7);}).reverse(); const series=months.map(m=>{const tx=data.transactions.filter(t=>t.date.startsWith(m));return {m,income:sum(tx.filter(t=>t.type==='income')),expenses:sum(tx.filter(t=>t.type==='expense'))};}); const selected=data.transactions.filter(t=>t.date.startsWith(today)&&t.type==='expense'); const total=sum(selected); const cats=Object.entries(selected.reduce<Record<string,number>>((a,t)=>(a[t.category]=(a[t.category]||0)+t.amount,a),{})).sort((a,b)=>b[1]-a[1]); const high=[...selected].sort((a,b)=>b.amount-a.amount)[0]; const days=Number(TODAY().slice(8,10))||1; const max=Math.max(...series.flatMap(s=>[s.income,s.expenses]),1); return <><div className="page-heading"><PageTitle eyebrow="YOUR MONEY, WITH MEANING" title="Monthly insights" subtitle="Real numbers from your shared household."/><select className="range-select" value={range} onChange={e=>setRange(e.target.value)}><option value="3">Last 3 months</option><option value="6">Last 6 months</option><option value="year">This year</option></select></div><div className="analytics-cards"><Metric label="Monthly savings" value={formatINR(sum(data.transactions.filter(t=>t.date.startsWith(today)&&t.type==='income'))-total)} detail="Income minus expenses"/><Metric label="Average daily spend" value={formatINR(total/days)} detail="Across this month"/><Metric label="Top expense" value={high?formatINR(high.amount):'₹0'} detail={high?.title||'No expenses yet'}/></div><div className="card chart-card"><div className="card-heading"><div><span className="eyebrow">CASH FLOW</span><h3>Income and expenses</h3></div><span className="chart-legend"><i/> Income <i className="legend-expense"/> Expenses</span></div><div className="compare-chart">{series.map(s=><div className="compare-col" key={s.m}><div className="compare-bars"><i className="income-bar" style={{height:`${s.income/max*100}%`}}/><i className="expense-bar" style={{height:`${s.expenses/max*100}%`}}/></div><span>{new Date(`${s.m}-02`).toLocaleDateString('en',{month:'short'})}</span></div>)}</div></div><div className="chart-grid"><div className="card chart-card"><div className="card-heading"><div><span className="eyebrow">THIS MONTH</span><h3>Category breakdown</h3></div></div>{cats.length?cats.map(([c,n],i)=><div className="category-row" key={c}><span><i className={`dot dot-${i%5}`}/>{c}</span><b>{formatINR(n)}</b></div>):<p className="muted">No expense data for this month.</p>}</div><div className="card chart-card"><span className="eyebrow">HOW WE SPEND</span><h3>Personal & shared</h3>{['Mohammed Personal','Dharshini Personal','Shared Expense'].map(name=>{const val=sum(selected.filter(t=>t.expenseType===name));return <div className="category-bars" key={name}><div><span>{name}</span><b>{formatINR(val)}</b></div><Progress value={val} max={total||1}/></div>})}<div className="insight-highlight">Together you spent <b>{formatINR(total)}</b> this month.</div></div></div></>; }
+function Metric({label,value,detail}:{label:string;value:string;detail:string}) { return <div className="metric card"><span>{label}</span><b>{value}</b><small>{detail}</small></div>; }
+
+function Goals({data,onSave}:{data:HouseholdData;onSave:(d:HouseholdData)=>Promise<boolean>}) {
+  const [title,setTitle]=useState(''); const [target,setTarget]=useState(''); const [date,setDate]=useState(''); const [emoji,setEmoji]=useState('✈️'); const [amount,setAmount]=useState<Record<string,string>>({}); const [contributor,setContributor]=useState<Record<string,string>>({}); const contributions=data.savingsContributions||[];
+  const create=async(e:React.FormEvent)=>{e.preventDefault();if(!title.trim()||Number(target)<=0)return;const goal:SavingsGoal={id:generateUUID(),title:title.trim(),targetAmount:Number(target),currentAmount:0,targetDate:date,emoji,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};if(await onSave({...data,savingsGoals:[...data.savingsGoals,goal]})){setTitle('');setTarget('');}};
+  const edit=async(goal:SavingsGoal)=>{const name=prompt('Goal name',goal.title);if(name===null)return;const value=prompt('Target amount',String(goal.targetAmount));if(value===null)return;const n=Number(value);if(!name.trim()||n<=0){alert('Enter a valid name and target.');return;}await onSave({...data,savingsGoals:data.savingsGoals.map(g=>g.id===goal.id?{...g,title:name.trim(),targetAmount:n,updatedAt:new Date().toISOString()}:g)});};
+  return <><PageTitle eyebrow="PLANS WE'RE GROWING TOGETHER" title="Savings goals" subtitle="Little by little, your future takes shape."/><form className="card inline-form goal-form" onSubmit={create}><select aria-label="Goal emoji" value={emoji} onChange={e=>setEmoji(e.target.value)}>{['✈️','🏠','🌿','💍','📱','🌊','🎓','✨'].map(x=><option key={x}>{x}</option>)}</select><input value={title} onChange={e=>setTitle(e.target.value)} placeholder="Name your goal" required/><input type="number" min="1" value={target} onChange={e=>setTarget(e.target.value)} placeholder="Target amount" required/><input type="date" value={date} onChange={e=>setDate(e.target.value)}/><button className="primary"><Plus size={16}/> Create goal</button></form><div className="goal-grid">{data.savingsGoals.map(g=>{const saved=contributions.filter(c=>c.goalId===g.id).reduce((s,c)=>s+c.amount,0)+(g.currentAmount||0);return <div className="goal-card card" key={g.id}><div className="goal-top"><span className="goal-emoji">{g.emoji}</span><div><button className="icon-button" title="Edit goal" onClick={()=>void edit(g)}><Settings size={15}/></button><button className="icon-button" title="Delete goal" onClick={()=>confirm(`Delete ${g.title}?`)&&void onSave({...data,savingsGoals:data.savingsGoals.filter(x=>x.id!==g.id),savingsContributions:contributions.filter(c=>c.goalId!==g.id)})}><Trash2 size={16}/></button></div></div><h3>{g.title}</h3><p>{g.targetDate?`Target ${g.targetDate}`:'A future worth saving for'}</p><div className="goal-amount"><b>{formatINR(saved)}</b><span>of {formatINR(g.targetAmount)}</span></div><Progress value={saved} max={g.targetAmount}/><div className="goal-footer"><span>{Math.min(100,saved/g.targetAmount*100).toFixed(0)}% there</span><form onSubmit={async e=>{e.preventDefault();const n=Number(amount[g.id]);if(n<=0)return;const c={id:generateUUID(),goalId:g.id,memberId:(contributor[g.id]||'user_1') as 'user_1'|'user_2',amount:n,date:TODAY()};if(await onSave({...data,savingsContributions:[...contributions,c]}))setAmount({...amount,[g.id]:''});}}><select aria-label="Contributor" value={contributor[g.id]||'user_1'} onChange={e=>setContributor({...contributor,[g.id]:e.target.value})}><option value="user_1">M</option><option value="user_2">D</option></select><input type="number" min="1" value={amount[g.id]||''} onChange={e=>setAmount({...amount,[g.id]:e.target.value})} placeholder="₹ amount"/><button className="secondary">Add</button></form></div></div>;})}</div>{!data.savingsGoals.length&&<Empty title="Dream a little" detail="Create your first shared savings goal above."/>}</>;
+}
+
+function SettingsPage({data,busy,onRefresh,onLogout,onSave,onRotate}:{data:HouseholdData;busy:boolean;onRefresh:()=>void;onLogout:()=>void;onSave:(d:HouseholdData)=>Promise<boolean>;onRotate:(key:string)=>Promise<boolean>}) { const exportJSON=async()=>{try{download(await backupGist(sessionStorage.getItem('ours_encryption_passphrase')||''),'ours-backup.json','application/json');}catch(e){alert(message(e));}};const exportCSV=()=>{const rows=[['Date','Type','Title','Category','Amount','Paid by','Classification','Payment method','Notes'],...data.transactions.map(t=>[t.date,t.type,t.title,t.category,String(t.amount),t.paidBy==='user_1'?'Mohammed':'Dharshini',t.expenseType||'',t.paymentMethod,t.notes||''])];download(rows.map(r=>r.map(x=>`"${x.replace(/"/g,'""')}"`).join(',')).join('\n'),'ours-transactions.csv','text/csv');};const importJSON=async(file?:File)=>{if(!file)return;const json=await file.text();if(!confirm('Replace the shared Gist data with this backup?'))return;try{await restoreGist(json,sessionStorage.getItem('ours_encryption_passphrase')||'');onRefresh();}catch(e){alert(message(e));}};return <><PageTitle eyebrow="A SPACE THAT'S OURS" title="Settings & data" subtitle="Keep your household details and backups in your hands."/><div className="settings-grid"><div className="card settings-card"><span className="eyebrow">HOUSEHOLD</span><h3>Our monthly budget</h3><BudgetSetting value={data.settings.monthlyBudget} onSave={n=>onSave({...data,settings:{...data.settings,monthlyBudget:n}})}/><div className="setting-line"><div><b>Currency</b><small>Indian Rupee · Asia/Kolkata</small></div><span className="currency-tag">INR ₹</span></div></div><div className="card settings-card"><span className="eyebrow">GITHUB GIST</span><h3>Encrypted shared storage</h3><div className="connection-chip"><span className="online-dot"/> Connected · {getGistId()?.slice(0,10)}…</div><p className="muted">Your data is encrypted on this device before it is sent to a Secret Gist.</p><button className="secondary" onClick={onRefresh} disabled={busy}><RefreshCw size={15}/> Refresh from GitHub</button><button className="secondary" onClick={()=>{if(confirm('Disconnect GitHub and lock OURS?'))onLogout();}}><LogOut size={15}/> Disconnect & lock</button></div><RotatePassphrase onRotate={onRotate} busy={busy}/><div className="card settings-card"><span className="eyebrow">YOUR DATA</span><h3>Backups & exports</h3><p className="muted">JSON backups and CSV exports are plaintext. Store them carefully.</p><div className="button-stack"><button className="secondary" onClick={()=>void exportJSON()}><Download size={16}/> Download JSON backup</button><button className="secondary" onClick={exportCSV}><Download size={16}/> Export transactions as CSV</button><label className="secondary upload-button">Restore from JSON<input type="file" accept="application/json,.json" onChange={e=>void importJSON(e.target.files?.[0])}/></label></div></div><div className="card settings-card"><span className="eyebrow">ABOUT YOUR PRIVACY</span><h3>Client-side access gate</h3><p className="muted">The login credentials in public/auth.json can be inspected by anyone who can load this site. This is a convenience gate, not secure authentication. AES-GCM encryption protects the Gist content; your passphrase is never uploaded.</p><button className="danger-button" onClick={onLogout}><LogOut size={15}/> Lock and sign out</button></div></div></>; }
+function RotatePassphrase({onRotate,busy}:{onRotate:(key:string)=>Promise<boolean>;busy:boolean}) { const [open,setOpen]=useState(false);const [key,setKey]=useState('');const [confirmKey,setConfirmKey]=useState('');const [error,setError]=useState('');return <div className="card settings-card"><span className="eyebrow">ENCRYPTION</span><h3>Change shared passphrase</h3><p className="muted">Use this if your old passphrase may have been exposed. You must unlock the Gist first. Update the other device with the new passphrase.</p>{open?<form className="rotate-form" onSubmit={async e=>{e.preventDefault();if(key.length<10){setError('Use at least 10 characters.');return;}if(key!==confirmKey){setError('The passphrases do not match.');return;}if(await onRotate(key)){setKey('');setConfirmKey('');setOpen(false);}else setError('Could not save the new passphrase. Check the app error message.');}}>{error&&<div className="notice error">{error}</div>}<label>New passphrase<input type="password" autoComplete="new-password" value={key} onChange={e=>setKey(e.target.value)} minLength={10} required/></label><label>Confirm passphrase<input type="password" autoComplete="new-password" value={confirmKey} onChange={e=>setConfirmKey(e.target.value)} minLength={10} required/></label><div className="modal-actions"><button className="secondary" type="button" onClick={()=>{setOpen(false);setError('');}}>Cancel</button><button className="primary" disabled={busy}>{busy?'Re-encrypting…':'Change passphrase'}</button></div></form>:<button className="secondary" onClick={()=>setOpen(true)}>Set a new shared passphrase</button>}</div>;}
+function BudgetSetting({value,onSave}:{value:number;onSave:(n:number)=>Promise<boolean>}){const [n,setN]=useState(String(value));useEffect(()=>setN(String(value)),[value]);return <form className="budget-edit-row" onSubmit={e=>{e.preventDefault();void onSave(Number(n));}}><input type="number" min="0" value={n} onChange={e=>setN(e.target.value)}/><button className="primary">Update</button></form>;}
+function download(content:string,name:string,type:string){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([content],{type}));a.download=name;a.click();URL.revokeObjectURL(a.href);}

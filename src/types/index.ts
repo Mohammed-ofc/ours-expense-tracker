@@ -21,6 +21,8 @@ export type ExpenseCategory =
   | 'Personal Care'
   | 'Education'
   | 'Home & Maintenance'
+  | 'EMI'
+  | 'Family/Home'
   | 'Other';
 
 export type IncomeCategory =
@@ -93,16 +95,18 @@ export interface HouseholdSettings {
 }
 
 export interface HouseholdData {
+  app: 'OURS';
   version: number;
   household: {
     name: string;
+    members: Member[];
     currency: string;
     timezone: string;
   };
-  members: Member[];
   transactions: Transaction[];
   budgets: Budget[];
   savingsGoals: SavingsGoal[];
+  savingsContributions: { id: string; goalId: string; memberId: MemberId; amount: number; date: string; note?: string }[];
   settings: HouseholdSettings;
   updatedAt: string;
 }

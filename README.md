@@ -1,134 +1,40 @@
-# OURS — Couple's Expense Tracker
+# OURS — Money & Moments
 
-> *"Every little expense, one shared journey."*
+OURS is a lightweight shared expense tracker for Mohammed and Dharshini. It is a static React + TypeScript + Vite application hosted on GitHub Pages. It stores one encrypted household JSON document in a Secret GitHub Gist; there is no application backend or database service.
 
-**OURS** is a lightweight, aesthetically designed couple's expense tracking web application crafted for **Mohammed & Dharshini**. It offers a warm, private financial sanctuary without relying on traditional databases like Supabase, Firebase, PostgreSQL, or MongoDB. All persistent state is synchronized to a dedicated **Private GitHub Gist** through a secure **Cloudflare Worker** gateway.
+> **Security:** the login at `public/auth.json` is only a client-side access gate. Anyone who loads the site can inspect its username and password. It is not authentication and must not be used to protect sensitive access. The Gist token has write access to the account's gists and is held in `sessionStorage` for the current browser tab. GitHub Secret Gists are unlisted, not private databases. The household document is encrypted with AES-GCM before upload. The encryption passphrase is never sent to GitHub, and losing it means losing access to the Gist contents.
 
----
+## Set up
 
-## Highlights & Features
+1. Install Node.js 18 or later and run `npm install`.
+2. Replace `REPLACE_WITH_MY_NEW_PASSWORD` in `public/auth.json` with a new password. Do not treat it as secret: it is shipped to every visitor in the built website.
+3. Run `npm run dev` and open the local URL printed by Vite.
+4. Sign in with the username in `public/auth.json`.
+5. Create a GitHub fine-grained personal access token that has **Gists: read and write** permission. Paste it into OURS. The app validates it with `GET /user`; it is kept in this tab's session storage, never committed to the repo or placed in local storage.
+6. Enter an existing OURS Gist ID or leave it blank to find the Gist by description. If none is found, OURS creates a Secret Gist.
+7. Set a strong encryption passphrase of at least 10 characters. Enter the same passphrase on each device. New Gist data is AES-GCM encrypted with a key derived using PBKDF2-SHA-256.
 
-- **Couple's Shared Sanctuary**: Built with warmth and intimacy. Displays personalized greetings, spending distributions for Mohammed, Dharshini, and Shared household expenses.
-- **Warm Minimalist Aesthetic**: Warm cream palette (`#F8F7F3`), crisp white cards (`#FFFFFF`), sage green accents (`#84977B`), soft earth tones, and clean typography with Inter and Lucide icons.
-- **Zero Database Overhead**: Persistent JSON data storage powered by a dedicated Private GitHub Gist API.
-- **Enterprise-Grade Privacy & Security**:
-  - GitHub Personal Access Tokens and passwords **never** enter browser bundles, network responses, or `VITE_` variables.
-  - Server-side authentication and constant-time password verification via Cloudflare Workers.
-  - Signed HMAC-SHA256 HttpOnly session cookies.
-  - Login IP rate limiting to prevent brute force attacks.
-- **Concurrency & Live Sync**:
-  - Automatic background synchronization every 60 seconds.
-  - Focus-triggered refresh when switching between devices.
-  - Optimistic concurrency control detecting conflicting updates with non-destructive merge reconciliation.
-- **Comprehensive Expense & Income Tracking**:
-  - Full support for 16 expense categories, 6 income streams, and 6 payment methods (UPI, Cards, Cash, Bank Transfer).
-  - Indian Rupee (INR) formatting (`₹1,23,456`).
-- **Budgets & Analytics**:
-  - Monthly household budget with 80% warning and budget overrun alerts.
-  - Individual target tracking for Mohammed and Dharshini.
-  - Past 7 days trend bar chart, top category utilization, and income vs. expense progress.
-- **Shared Savings Goals**:
-  - Goal tracking for vacations, emergency reserves, and home purchases with deposits from either partner.
-- **Mobile First & PWA Ready**:
-  - Elegant bottom navigation bar (`Home`, `History`, `+ Add`, `Analytics`, `Settings`).
-  - Mobile Safari and Android Chrome viewport optimizations.
+Both devices need their own GitHub token, the same Gist ID, and the same encryption passphrase. The Gist contains an encrypted envelope rather than readable transaction JSON. JSON exports are decrypted backups and should be stored carefully; CSV exports are also plaintext.
 
----
+## GitHub Pages deployment
 
-## Architecture Overview
+The workflow in `.github/workflows/deploy.yml` builds and deploys on pushes to `main`. It configures Vite's base path from the repository name; no API keys or GitHub token are injected into the build.
 
-```
-┌─────────────────────────────────┐
-│     Client (React + Vite)       │
-│  Hosted on GitHub Pages (PWA)   │
-└───────────────┬─────────────────┘
-                │ Credentials: include
-                │ (HttpOnly Session Cookie)
-                ▼
-┌─────────────────────────────────┐
-│   Cloudflare Worker (Backend)   │
-│ - Rate Limiting                 │
-│ - Constant-time Auth            │
-│ - Concurrency ETag Check        │
-│ - Holds GITHUB_TOKEN & GIST_ID  │
-└───────────────┬─────────────────┘
-                │ Authorization: Bearer <GITHUB_TOKEN>
-                ▼
-┌─────────────────────────────────┐
-│   Private GitHub Gist Storage   │
-│     (ours-data.json store)      │
-└─────────────────────────────────┘
-```
+1. Push the repository to GitHub and set the default deployment branch to `main`.
+2. In **Settings → Pages**, select **GitHub Actions** as the source.
+3. Push a commit to `main` or manually run **Deploy to GitHub Pages** from the Actions tab.
+4. Replace the public login password in `public/auth.json` before deploying. Remember, this is visible in the deployed assets.
 
----
+## Features
 
-## Quick Start (Local Development)
+- Expense and income records with edit/delete, filters and Indian Rupee formatting.
+- Household and category budgets, monthly insights, seven-day spending, and savings goals with contributions.
+- Refresh on focus and every 30 seconds; writes check the Gist revision and attempt a three-way merge by record ID.
+- AES-GCM encrypted Gist data, passphrase rotation, CSV export, JSON backup and validated restore.
+- Responsive desktop sidebar, mobile bottom navigation and transaction sheet.
 
-### 1. Prerequisites
-- Node.js 18+
-- npm or pnpm
-- GitHub Account with a private Gist
-- Cloudflare Account
+## Limitations
 
-### 2. Install Dependencies
-```bash
-# Frontend
-npm install
+GitHub Gist updates replace a whole file and do not provide an atomic compare-and-swap transaction. OURS checks the revision before writing and refuses overlapping record edits, but two writes that race after the check can still overwrite each other. Refresh before important edits and retain backups. The access gate does not provide per-user authorization; anyone with the Gist token can read or alter the Gist, although its content is encrypted without the passphrase.
 
-# Cloudflare Worker
-cd worker
-npm install
-cd ..
-```
-
-### 3. Run Locally
-Start the worker dev server:
-```bash
-cd worker
-npx wrangler dev
-```
-
-In a second terminal, start the frontend:
-```bash
-npm run dev
-```
-
-Visit `http://localhost:3000` in your browser.
-
----
-
-## Deployment Guide
-
-### Step 1: Deploy the Cloudflare Worker
-1. Follow the instructions in [`worker/README.md`](file:///Users/mohammedsalman/Desktop/ours-expense-tracker/worker/README.md) to set up your secrets:
-   - `LOGIN_USERNAME`: `Salludharsha`
-   - `LOGIN_PASSWORD_HASH`: SHA-256 hex hash of your password
-   - `GITHUB_TOKEN`: GitHub fine-grained token with `gists` read/write permission
-   - `GIST_ID`: The ID of your private GitHub Gist
-   - `SESSION_SECRET`: 32+ character random string
-2. Run `npm run deploy` inside the `worker` directory.
-3. Note your worker URL (e.g., `https://ours-worker.<subdomain>.workers.dev`).
-
-### Step 2: Deploy Frontend to GitHub Pages
-1. Push this repository to GitHub:
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit of OURS"
-   git remote add origin https://github.com/<your-username>/ours-expense-tracker.git
-   git push -u origin main
-   ```
-2. Enable GitHub Pages:
-   - Go to **Settings** > **Pages** in your GitHub repository.
-   - Under **Build and deployment**, set **Source** to **GitHub Actions**.
-3. The included GitHub Action workflow (`.github/workflows/deploy.yml`) will automatically build and publish the site.
-4. Open the deployed application, log in with `Salludharsha` and your password, and go to **Settings** to point the Cloudflare Worker URL to your worker domain.
-
----
-
-## Testing
-
-Run unit and integration tests across the project:
-```bash
-npm test
-```
+Run `npm run build` for the production build and `npm test` for the utility tests.
