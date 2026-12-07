@@ -87,6 +87,19 @@ export interface SavingsGoal {
   updatedAt: string;
 }
 
+export type InvestmentType = 'Gold' | 'Silver' | 'SIP' | 'Stocks' | 'RD' | 'FD' | 'Mutual Fund' | 'Other';
+export interface Investment {
+  id: string;
+  name: string;
+  type: InvestmentType;
+  amount: number;
+  date: string;
+  memberId: MemberId;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface HouseholdSettings {
   monthlyBudget: number;
   mohammedBudget?: number;
@@ -106,6 +119,7 @@ export interface HouseholdData {
   transactions: Transaction[];
   budgets: Budget[];
   savingsGoals: SavingsGoal[];
+  investments?: Investment[];
   savingsContributions: { id: string; goalId: string; memberId: MemberId; amount: number; date: string; note?: string }[];
   settings: HouseholdSettings;
   updatedAt: string;

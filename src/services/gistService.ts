@@ -78,7 +78,7 @@ export async function encryptData(data: HouseholdData, passphrase: string) {
 export async function decryptData(content: string, passphrase: string): Promise<HouseholdData> {
   let envelope: any; try { envelope = JSON.parse(content); } catch { throw new GistError('The Gist file is not valid JSON.'); }
   if (envelope?.format !== 'OURS-AES-GCM-v1') {
-    if (envelope?.transactions && envelope?.household) return { ...envelope, app: 'OURS', household: { ...envelope.household, members: envelope.household.members || envelope.members || [{ id: 'user_1', name: 'Mohammed' }, { id: 'user_2', name: 'Dharshini' }] }, savingsContributions: envelope.savingsContributions || [], settings: envelope.settings || { monthlyBudget: 30000 } } as HouseholdData;
+    if (envelope?.transactions && envelope?.household) return { ...envelope, app: 'OURS', household: { ...envelope.household, members: envelope.household.members || envelope.members || [{ id: 'user_1', name: 'Mohammed' }, { id: 'user_2', name: 'Dharshini' }] }, savingsGoals: envelope.savingsGoals || [], investments: envelope.investments || [], savingsContributions: envelope.savingsContributions || [], settings: envelope.settings || { monthlyBudget: 30000 } } as HouseholdData;
     throw new GistError('This Gist does not contain a supported OURS backup.');
   }
   try {
@@ -86,7 +86,7 @@ export async function decryptData(content: string, passphrase: string): Promise<
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(envelope.iv).slice().buffer as ArrayBuffer }, key, decode(envelope.ciphertext).slice().buffer as ArrayBuffer);
     const data = JSON.parse(new TextDecoder().decode(plain));
     if (data.app !== 'OURS' || !Array.isArray(data.transactions)) throw new Error('Invalid OURS data');
-    return data;
+    return { ...data, investments: data.investments || [], savingsGoals: data.savingsGoals || [], savingsContributions: data.savingsContributions || [] };
   } catch { throw new GistError('Could not decrypt this Gist. Check the encryption passphrase.'); }
 }
 export async function readGist(passphrase: string): Promise<GistSnapshot> {
